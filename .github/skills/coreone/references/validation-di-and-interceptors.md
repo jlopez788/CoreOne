@@ -15,7 +15,7 @@ This reference covers attribute-driven Dependency Injection registration, async 
 
 ### `ServiceCollectionExtensions` & `ServiceProviderExtensions`
 ```csharp
-// 1. Register CoreOne defaults (Newtonsoft Settings, NJsonService, assembly scan for CoreOne types)
+// 1. Register CoreOne defaults (System.Text.Json, ISerializer defaults, assembly scan for CoreOne types)
 services.AddCoreServices();
 
 // 2. Scan an assembly for [Service], [HostedService], and generated *Proxy classes

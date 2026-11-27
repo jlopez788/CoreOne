@@ -241,7 +241,7 @@ public class HttpResult : IResult, IStatusResult<int>
 
     public virtual IResult<TError> GetContent<TError>(ISerializer? serializer = null)
     {
-        var activeSerializer = serializer ?? Serializer ?? NJsonService.Instance;
+        var activeSerializer = serializer ?? Serializer ?? Utility.DefaultSerializer;
         var bytes = ErrorContent;
         if (bytes is null && !string.IsNullOrWhiteSpace(Message))
         {

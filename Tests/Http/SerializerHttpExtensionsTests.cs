@@ -31,7 +31,7 @@ public class SerializerHttpExtensionsTests
 
         var serializer = services.ResolveSerializer();
 
-        Assert.That(serializer, Is.SameAs(NJsonService.Instance));
+        Assert.That(serializer, Is.SameAs(Utility.DefaultSerializer));
     }
 
     [Test]
@@ -127,7 +127,7 @@ public class SerializerHttpExtensionsTests
 
         var serializer = sp.ResolveSerializer();
 
-        Assert.That(serializer, Is.SameAs(NJsonService.Instance));
+        Assert.That(serializer, Is.SameAs(Utility.DefaultSerializer));
     }
 
     [Test]

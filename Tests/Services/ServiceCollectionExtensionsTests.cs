@@ -1,6 +1,8 @@
 
+using CoreOne;
 using CoreOne.Attributes;
 using CoreOne.Extensions;
+using CoreOne.Services;
 using Microsoft.Extensions.DependencyInjection;
 
 // Public service types at namespace level so AddTypesFromAssembly (which filters p.IsPublic) can discover them
@@ -24,6 +26,28 @@ public class MultiInterfaceService : IMultiInterfaceService, ISecondaryInterface
 
 public class ServiceCollectionExtensionsTests
 {
+    [Test]
+    public void AddCoreServices_DefaultSerializer_UsesSystemTextJson()
+    {
+        var services = new ServiceCollection();
+        services.AddCoreServices();
+        using var provider = services.BuildServiceProvider();
+
+        var serializer = provider.GetRequiredService<ISerializer>();
+        var keyedSerializer = provider.GetRequiredKeyedService<ISerializer>("json");
+        var newtonsoftSerializer = provider.GetRequiredKeyedService<ISerializer>("newtonsoft");
+        var result = serializer.Deserialize(serializer.Serialize("CoreOne"), typeof(string));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(serializer, Is.InstanceOf<SystemTextJsonService>());
+            Assert.That(keyedSerializer, Is.InstanceOf<SystemTextJsonService>());
+            Assert.That(newtonsoftSerializer, Is.InstanceOf<NJsonService>());
+            Assert.That(result.Success, Is.True);
+            Assert.That(result.Model, Is.EqualTo("CoreOne"));
+        }
+    }
+
     [Test]
     public void AddTypesFromAssembly_ScopedService_InterfaceAndConcreteShareScopeInstance()
     {

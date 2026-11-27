@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+﻿using CoreOne.Reactive;
 
 namespace CoreOne;
 
@@ -9,40 +9,126 @@ public class AsyncTaskQueue(int concurrency = 1)
         Task Execute();
     }
 
-    private class AsyncWorker<T>(Func<Task<T>> worker, TaskCompletionSource<T> promise, CancellationToken cancellationToken) : IAsyncWorker
+    private sealed class AsyncWorker<T> : IAsyncWorker
     {
+        private readonly CancellationToken CancellationToken;
+        private readonly TaskCompletionSource<T> Promise;
+        private readonly Func<Task<T>> Worker;
+        private CancellationTokenRegistration QueueRegistration;
+
+        public AsyncWorker(Func<Task<T>> worker, TaskCompletionSource<T> promise, CancellationToken cancellationToken)
+        {
+            Worker = worker;
+            Promise = promise;
+            CancellationToken = cancellationToken;
+            if (cancellationToken.CanBeCanceled)
+            {
+                QueueRegistration = cancellationToken.Register(
+                    static state => {
+                        var self = (AsyncWorker<T>)state!;
+                        self.Promise.TrySetCanceled(self.CancellationToken);
+                    },
+                    this);
+            }
+        }
+
         public async Task Execute()
         {
+            QueueRegistration.Dispose();
+
+            if (CancellationToken.IsCancellationRequested)
+            {
+                Promise.TrySetCanceled(CancellationToken);
+                return;
+            }
+
+            Task<T> workerTask;
             try
             {
-                var workerTask = worker();
-                var cancellationTask = Task.Delay(Timeout.Infinite, cancellationToken);
-                var completed = await Task.WhenAny(workerTask, cancellationTask);
-                if (completed == cancellationTask)
-                {
-                    promise.TrySetCanceled(cancellationToken);
-                }
-                else
-                {
-                    promise.TrySetResult(await workerTask);
-                }
+                workerTask = Worker();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                promise.TrySetCanceled(cancellationToken);
+                SetCanceled(ex);
+                return;
             }
             catch (Exception ex)
             {
-                promise.TrySetException(ex);
+                Promise.TrySetException(ex);
+                return;
             }
+
+            if (workerTask is null)
+            {
+                Promise.TrySetResult(default!);
+                return;
+            }
+
+            if (!CancellationToken.CanBeCanceled)
+            {
+                await AwaitWorkerAsync(workerTask).ConfigureAwait(false);
+                return;
+            }
+
+            var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (CancellationToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(true), cancelTcs))
+            {
+                var completed = await Task.WhenAny(workerTask, cancelTcs.Task).ConfigureAwait(false);
+                if (completed == cancelTcs.Task)
+                {
+                    Promise.TrySetCanceled(CancellationToken);
+                    ObserveFault(workerTask);
+                    return;
+                }
+            }
+
+            await AwaitWorkerAsync(workerTask).ConfigureAwait(false);
+        }
+
+        private static void ObserveFault(Task task)
+        {
+            _ = task.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        private async Task AwaitWorkerAsync(Task<T> workerTask)
+        {
+            try
+            {
+                var result = await workerTask.ConfigureAwait(false);
+                Promise.TrySetResult(result);
+            }
+            catch (OperationCanceledException ex)
+            {
+                SetCanceled(ex);
+            }
+            catch (Exception ex)
+            {
+                Promise.TrySetException(ex);
+            }
+        }
+
+        private void SetCanceled(OperationCanceledException ex)
+        {
+            if (CancellationToken.IsCancellationRequested)
+                Promise.TrySetCanceled(CancellationToken);
+            else if (ex.CancellationToken.CanBeCanceled)
+                Promise.TrySetCanceled(ex.CancellationToken);
+            else
+                Promise.TrySetCanceled();
         }
     }
 
-    private readonly SemaphoreSlim Lock = new(concurrency);
-    private readonly ConcurrentQueue<IAsyncWorker> Workers = new();
-    private volatile bool _isProcessing;
-    private int Count = 0;
+    private readonly Subject IdleSubject = new();
+    private readonly int MaxConcurrency = concurrency < 1 ? 1 : concurrency;
+    private readonly SafeLock Sync = new();
+    private readonly Queue<IAsyncWorker> Workers = new();
+    private int ActiveWorkers;
     private TaskCompletionSource<int>? IdleSignal;
+    private int PendingCount;
 
     public Task Enqueue(Action callback, CancellationToken cancellationToken = default) => Enqueue(() => {
         callback?.Invoke();
@@ -50,48 +136,97 @@ public class AsyncTaskQueue(int concurrency = 1)
     }, cancellationToken);
 
     public Task Enqueue(Func<Task> callback, CancellationToken cancellationToken = default) => Enqueue(async () => {
-        await callback.Invoke();
+        if (callback is not null)
+            await callback.Invoke().ConfigureAwait(false);
         return true;
     }, cancellationToken);
 
     public Task<T> Enqueue<T>(Func<Task<T>> callback, CancellationToken cancellationToken = default)
     {
-        Interlocked.Increment(ref Count);
+        if (callback is null)
+            throw new ArgumentNullException(nameof(callback));
 
-        if (IdleSignal is null || IdleSignal.Task.IsCompleted)
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<T>(cancellationToken);
+
+        var promise = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new AsyncWorker<T>(callback, promise, cancellationToken);
+        var shouldStartWorker = false;
+
+        using (Sync.EnterScope())
         {
-            Interlocked.Exchange(ref IdleSignal, new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (++PendingCount == 1)
+                IdleSignal = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            Workers.Enqueue(worker);
+            if (ActiveWorkers < MaxConcurrency)
+            {
+                ActiveWorkers++;
+                shouldStartWorker = true;
+            }
         }
 
-        var promise = new TaskCompletionSource<T>();
-        Workers.Enqueue(new AsyncWorker<T>(callback, promise, cancellationToken));
-        _ = ProcessQueueAsync(); // Fire-and-forget
+        if (shouldStartWorker)
+            _ = Task.Run(ProcessQueueAsync);
 
         return promise.Task;
     }
 
+    public void SubscribeOnIdle(Action callback, CancellationToken cancellationToken = default) =>
+        IdleSubject.Subscribe(callback, cancellationToken);
+
+    public void SubscribeOnIdle(Func<Task> callback, CancellationToken cancellationToken = default) =>
+        IdleSubject.Subscribe(callback, cancellationToken);
+
     public Task WhenAll()
-    { // If no work is pending, return immediately
-        return IdleSignal is null || Interlocked.CompareExchange(ref Count, 0, 0) == 0 ? Task.CompletedTask : IdleSignal.Task;
+    {
+        using (Sync.EnterScope())
+            return IdleSignal?.Task ?? Task.CompletedTask;
     }
 
-    private async ValueTask ProcessQueueAsync()
+    private async Task ProcessQueueAsync()
     {
-        if (_isProcessing)
-            return;
-
-        await Lock.WaitNextAsync(async () => {
-            _isProcessing = true;
-
-            while (Workers.TryDequeue(out var worker))
-                await worker.Execute();
-            _isProcessing = false;
-        }, () => {
-            _isProcessing = false;
-            if (Interlocked.Decrement(ref Count) == 0)
+        while (true)
+        {
+            IAsyncWorker worker;
+            using (Sync.EnterScope())
             {
-                IdleSignal?.TrySetResult(0);
+                if (Workers.Count == 0)
+                {
+                    ActiveWorkers--;
+                    return;
+                }
+
+                worker = Workers.Dequeue();
             }
-        });
+
+            try
+            {
+                await worker.Execute().ConfigureAwait(false);
+            }
+            finally
+            {
+                TaskCompletionSource<int>? completedSignal = null;
+                using (Sync.EnterScope())
+                {
+                    if (--PendingCount == 0)
+                        completedSignal = IdleSignal;
+                }
+
+                if (completedSignal is not null)
+                {
+                    try
+                    {
+                        IdleSubject.Publish();
+                    }
+                    catch
+                    {
+                        // Prevent subscriber errors from terminating the worker loop or stalling WhenAll
+                    }
+
+                    completedSignal.TrySetResult(0);
+                }
+            }
+        }
     }
 }

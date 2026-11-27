@@ -79,6 +79,33 @@ public class DebounceTests
     }
 
     [Test]
+    public async Task Debounce_Dispose_CancelsPendingCallback()
+    {
+        var executed = false;
+        var debounce = new Debounce(() => executed = true, TimeSpan.FromMilliseconds(100));
+
+        debounce.Invoke();
+        debounce.Dispose();
+
+        await Task.Delay(250);
+
+        Assert.That(executed, Is.False);
+    }
+
+    [Test]
+    public async Task Debounce_Invoke_AfterDispose_IsNoOp()
+    {
+        var executed = false;
+        var debounce = new Debounce(() => executed = true, TimeSpan.FromMilliseconds(50));
+
+        debounce.Dispose();
+
+        Assert.DoesNotThrow(() => debounce.Invoke());
+        await Task.Delay(150);
+        Assert.That(executed, Is.False);
+    }
+
+    [Test]
     public async Task Debounce_Generic_ConstructorWithMilliseconds_Works()
     {
         var value = 0;

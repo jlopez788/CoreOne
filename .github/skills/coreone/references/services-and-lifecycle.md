@@ -83,6 +83,10 @@ int value = await queue.Enqueue(async () => await ComputeAsync(), cancellationTo
 
 // Wait for all currently queued tasks to complete
 await queue.WhenAll();
+
+// Subscribe to idle transitions
+queue.SubscribeOnIdle(() => OnQueueIdle(), cancellationToken);
+queue.SubscribeOnIdle(async () => await OnQueueIdleAsync(), cancellationToken);
 ```
 
 ### `Debounce` vs `DebounceTrigger` (`CoreOne.Services`)

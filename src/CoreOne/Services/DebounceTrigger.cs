@@ -13,6 +13,7 @@ public class DebounceTrigger<TModel>(Func<TModel, CancellationToken, Task> callb
 {
     private readonly SafeLock Lock = new();
     private bool HasFirstFired;
+    private bool IsDisposed;
     private SToken Token = SToken.Create();
 
     public DebounceTrigger(Func<TModel, CancellationToken, Task> callback, int delayMS) : this(callback, TimeSpan.FromMilliseconds(delayMS)) { }
@@ -33,8 +34,8 @@ public class DebounceTrigger<TModel>(Func<TModel, CancellationToken, Task> callb
     {
         using (Lock.EnterScope())
         {
-            Token.Cancel();
-            Token.Dispose();
+            IsDisposed = true;
+            Token.Dispose(); // Cancels and disposes the underlying token source
         }
         GC.SuppressFinalize(this);
     }
@@ -49,7 +50,10 @@ public class DebounceTrigger<TModel>(Func<TModel, CancellationToken, Task> callb
         bool isFirst;
         using (Lock.EnterScope())
         {
-            Token.Cancel();
+            if (IsDisposed)
+                return;
+
+            Token.Dispose(); // Cancels pending/in-progress callback and releases the old token source
             Token = SToken.Create();
             token = Token;
             isFirst = !HasFirstFired;
@@ -58,7 +62,13 @@ public class DebounceTrigger<TModel>(Func<TModel, CancellationToken, Task> callb
         }
 
         _ = isFirst
-            ? Task.Run(() => callback(model, token))
+            ? Task.Run(async () => {
+                try
+                {
+                    await callback(model, token);
+                }
+                catch { }
+            })
             : Task.Run(async () => {
                 try
                 {
@@ -66,7 +76,7 @@ public class DebounceTrigger<TModel>(Func<TModel, CancellationToken, Task> callb
                     if (!token.IsCancellationRequested)
                         await callback(model, token);
                 }
-                catch (OperationCanceledException) { }
+                catch { }
             });
     }
 }

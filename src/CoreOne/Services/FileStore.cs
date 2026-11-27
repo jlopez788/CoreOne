@@ -6,7 +6,7 @@ public class FileStore<T>(ICypher? cypher, ISerializer? serializer, string? path
 {
     public string Path { get; protected set; } = path ?? string.Empty;
     protected ICypher Cypher { get; } = cypher ?? PlainService.Default;
-    protected ISerializer Serializer { get; } = serializer ?? NJsonService.Instance;
+    protected ISerializer Serializer { get; } = serializer ?? Utility.DefaultSerializer;
 
     public FileStore(string? path = null) : this(null, null, path) { }
 

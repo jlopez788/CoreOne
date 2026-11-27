@@ -337,6 +337,8 @@ public class AsyncTaskQueue(int concurrency = 1)
     public Task Enqueue(Action callback, CancellationToken cancellationToken = default);
     public Task Enqueue(Func<Task> callback, CancellationToken cancellationToken = default);
     public Task<T> Enqueue<T>(Func<Task<T>> callback, CancellationToken cancellationToken = default);
+    public void SubscribeOnIdle(Action callback, CancellationToken cancellationToken = default);
+    public void SubscribeOnIdle(Func<Task> callback, CancellationToken cancellationToken = default);
     public Task WhenAll();
 }
 public readonly struct ID : ICoreId<ID>, IEquatable<ID>

@@ -36,7 +36,7 @@ public static class SerializerHttpExtensions
                 return defaultSerializer;
         }
 
-        return NJsonService.Instance;
+        return Utility.DefaultSerializer;
     }
 
     [return: NotNullIfNotNull(nameof(model))]

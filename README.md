@@ -316,7 +316,7 @@ var query = builder.ToString();
 Common operations made easy.
 
 ```csharp
-// JSON serialization (Newtonsoft.Json)
+// JSON serialization (System.Text.Json)
 var json = Utility.Serialize(user);
 var user = Utility.DeserializeObject<User>(json);
 

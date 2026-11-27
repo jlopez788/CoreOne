@@ -7,6 +7,7 @@ public abstract class BaseOperationRequest<T> where T : BaseOperationRequest<T>
     public static readonly Type ORDER = typeof(OrderBy);
     public static readonly Type SINGLE_ORDER = typeof(SingleOrderBy);
 
+    [System.Text.Json.Serialization.JsonInclude]
     public List<IOperation> Operations { get; protected set; } = [];
 
     [NJsonIgnore]

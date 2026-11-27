@@ -20,7 +20,7 @@ public class UrlBase64
     {
         return model is null ? EmptyResult :
             Utility.Try(() => {
-                serializer ??= NJsonService.Instance;
+                serializer ??= Utility.DefaultSerializer;
                 var buffer = serializer.Serialize(model);
                 return ToBase64(buffer);
             });

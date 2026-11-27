@@ -70,7 +70,7 @@ public class Subject<T> : ObserverBase<T>, IObserver<T>, IObservable<T>, IDispos
     { }
 }
 
-public class Subject
+public class Subject : Disposable
 {
     private class Observer(CancellationToken cancellationToken)
     {
@@ -102,9 +102,9 @@ public class Subject
 
     public void Publish()
     {
-        ImmutableList<Observer> observers = [];
+        ImmutableList<Observer> observers;
         using (Sync.EnterScope())
-            observers = [.. Observers];
+            observers = Observers;
 
         observers.Each(p => p.Publish());
     }
@@ -123,5 +123,11 @@ public class Subject
             return;
         using (Sync.EnterScope())
             Observers = Observers.Add(new ActionObserver(callback, cancellationToken));
+    }
+
+    protected override void OnDispose()
+    {
+        using (Sync.EnterScope())
+            Observers = [];
     }
 }

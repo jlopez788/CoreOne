@@ -22,6 +22,17 @@ public class UtilityJsonTests
         public TypeKey Key { get; set; }
     }
 
+    public enum TestStatus
+    {
+        Ready
+    }
+
+    public class JsonConventionsModel
+    {
+        public string? Name { get; set; }
+        public TestStatus Status { get; set; }
+    }
+
     [Test]
     public void Deserialize_NonGeneric_DeserializesType()
     {
@@ -135,6 +146,49 @@ public class UtilityJsonTests
             Assert.That(deserialized.Name, Is.EqualTo(original.Name));
             Assert.That(deserialized.Created, Is.EqualTo(original.Created).Within(TimeSpan.FromSeconds(1)));
         }
+    }
+
+    [Test]
+    public void Serialize_UsesSystemTextJsonConventions()
+    {
+        var json = Utility.Serialize(new JsonConventionsModel { Status = TestStatus.Ready });
+
+        Assert.That(json, Is.EqualTo("{\"status\":\"Ready\"}"));
+    }
+
+    [Test]
+    public void DeserializeObject_IsCaseInsensitive()
+    {
+        var model = Utility.DeserializeObject<TestModel>("{\"ID\":1,\"NAME\":\"Test\"}");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(model, Is.Not.Null);
+            Assert.That(model!.Id, Is.EqualTo(1));
+            Assert.That(model.Name, Is.EqualTo("Test"));
+        }
+    }
+
+    [Test]
+    public void SerializeDeserialize_Version_UsesStringRepresentation()
+    {
+        var original = new Version(1, 2, 3);
+        var json = Utility.Serialize(original);
+        var deserialized = Utility.DeserializeObject<Version>(json);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json, Is.EqualTo("\"1.2.3\""));
+            Assert.That(deserialized, Is.EqualTo(original));
+        }
+    }
+
+    [Test]
+    public void Deserialize_DateTime_UsesUtcKind()
+    {
+        var date = Utility.DeserializeObject<DateTime>("\"2026-01-01T00:00:00\"");
+
+        Assert.That(date.Kind, Is.EqualTo(DateTimeKind.Utc));
     }
 
     [Test]

@@ -11,15 +11,23 @@ public class Debounce(Action callback, TimeSpan delay) : Debounce<object?>(p => 
 
 public class Debounce<TModel>(Action<TModel> callback, TimeSpan delay) : IDebounce<TModel>, IDisposable
 {
+    private readonly SafeLock Lock = new();
     private readonly Action<TModel> Callback = callback;
     private readonly TimeSpan Delay = delay;
+    private bool IsDisposed;
     private CancellationTokenSource? Token = new();
 
     public Debounce(Action<TModel> callback, int delayMS) : this(callback, TimeSpan.FromMilliseconds(delayMS)) { }
 
     public void Dispose()
     {
-        Token?.Dispose();
+        using (Lock.EnterScope())
+        {
+            IsDisposed = true;
+            Token?.Cancel();
+            Token?.Dispose();
+            Token = null;
+        }
         GC.SuppressFinalize(this);
     }
 
@@ -27,27 +35,33 @@ public class Debounce<TModel>(Action<TModel> callback, TimeSpan delay) : IDeboun
 
     public void Invoke(TModel model, bool skipDelay)
     {
+        if (IsDisposed)
+            return;
+
         if (Delay == TimeSpan.Zero || skipDelay)
         {
             Callback.Invoke(model);
             return;
         }
 
-        Token?.Cancel();
-        Token = new CancellationTokenSource();
+        CancellationToken refToken;
+        using (Lock.EnterScope())
+        {
+            if (IsDisposed)
+                return;
 
-        var refToken = Token.Token;
+            Token?.Cancel();
+            Token?.Dispose();
+            Token = new CancellationTokenSource();
+            refToken = Token.Token;
+        }
+
         Task.Delay(Delay, refToken)
             .ContinueWith(t => {
                 try
                 {
-#if NET9_0_OR_GREATER
-                    if (t.IsCompletedSuccessfully && !refToken.IsCancellationRequested)
+                    if (t.Status == TaskStatus.RanToCompletion && !refToken.IsCancellationRequested)
                         Callback.Invoke(model);
-#else
-                    if (t.IsCompleted && !refToken.IsCancellationRequested)
-                        Callback.Invoke(model);
-#endif
                 }
                 catch { }
             });

@@ -2,6 +2,8 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Newtonsoft.Json;
+using System.Text.Json;
+using CoreOne.Models;
 
 namespace CoreOne.Extensions;
 
@@ -21,8 +23,11 @@ public static class ServiceCollectionExtensions
     {
         services
             .AddSingleton<JsonSerializerSettings>(new NewtonSettings())
-            .AddKeyedSingleton<ISerializer, NJsonService>("json");
+            .AddSingleton<JsonSerializerOptions>(SystemTextJsonSettings.Default)
+            .AddKeyedSingleton<ISerializer, SystemTextJsonService>("json")
+            .AddKeyedSingleton<ISerializer, NJsonService>("newtonsoft");
         services.AddTypesFromAssembly<IClock>();
+        services.AddSingleton<ISerializer>(serviceProvider => serviceProvider.GetRequiredKeyedService<ISerializer>("json"));
         return services;
     }
 
