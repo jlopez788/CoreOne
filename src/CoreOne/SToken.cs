@@ -7,14 +7,21 @@ namespace CoreOne;
 /// </summary>
 public class SToken : IComponent, IDisposable
 {
-    public event EventHandler? Disposed;
+    private enum TokenState
+    {
+        Active,
+        Cancelled,
+        Disposed
+    }
 
+    public event EventHandler? Disposed;
+    private TokenState State = TokenState.Active;
     public static readonly SToken Empty = new(Guid.Empty, null);
     private readonly AToken? AToken;
     private readonly SafeLock Sync = new();
     private CancellationTokenSource? TokenSource;
     public string Id { get; }
-    public bool IsCancellationRequested => TokenSource is null || (TokenSource is not null && TokenSource.IsCancellationRequested);
+    public bool IsCancellationRequested => TokenSource?.IsCancellationRequested ?? true;
     public ISite? Site { get; set; }
 
     internal SToken(AToken token)
@@ -40,49 +47,82 @@ public class SToken : IComponent, IDisposable
         return new SToken(Guid.NewGuid(), source);
     }
 
-    public static implicit operator CancellationToken(SToken? subscriberToken) => subscriberToken?.TokenSource?.Token ?? CancellationToken.None;
+    public static implicit operator CancellationToken(SToken? subscriberToken)
+    {
+        if (subscriberToken is null)
+            return CancellationToken.None;
 
-    public static bool operator !=(SToken left, SToken right) => !(left == right);
+        var source = subscriberToken.TokenSource;
+        if (source is not null)
+        {
+            try
+            {
+                return source.Token;
+            }
+            catch (ObjectDisposedException) { }
+        }
+        // Once cancelled/disposed, hand out a cancelled token rather than CancellationToken.None
+        return subscriberToken.State != TokenState.Active || subscriberToken.AToken is { Cancelled: true }
+            ? new CancellationToken(true)
+            : CancellationToken.None;
+    }
 
-    public static bool operator ==(SToken left, SToken right) => left.Equals(right);
+    public static bool operator !=(SToken? left, SToken? right) => !(left == right);
+
+    public static bool operator ==(SToken? left, SToken? right) => left?.Equals(right) ?? right is null;
 
     public void Cancel()
     {
+        CancellationTokenSource? source;
+        using (Sync.EnterScope())
+        {
+            source = TokenSource;
+            if (source is not null && State == TokenState.Active)
+                State = TokenState.Cancelled;
+        }
+
         try
         {
-            if (TokenSource is not null)
-            {
-                using (Sync.EnterScope())
-                {
-                    TokenSource?.Cancel();
-                    TokenSource = null;
-                }
-            }
+            source?.Cancel();
         }
-        finally { }
+        catch (ObjectDisposedException) { }
+        catch (AggregateException) { }
     }
 
     public void Dispose()
     {
+        CancellationTokenSource? source;
+        using (Sync.EnterScope())
+        {
+            if (State == TokenState.Disposed)
+                return;
+
+            source = TokenSource;
+            TokenSource = null;
+            // Sourceless tokens (e.g. the shared Empty) never transition, so disposing
+            // them cannot flip their implicit CancellationToken to a cancelled one
+            if (source is not null || AToken is not null)
+                State = TokenState.Disposed;
+        }
+
         if (AToken is not null)
         {
-            Task.Factory.StartNew(AToken.DisposeAsync);
+            // AToken owns the shared token source; it cancels and disposes it
+            _ = ObserveAsync(AToken.DisposeAsync());
         }
-        try
+        else if (source is not null)
         {
-            if (TokenSource is not null)
+            try
             {
-                using (Sync.EnterScope())
-                {
-                    TokenSource?.Cancel();
-                    TokenSource?.Dispose();
-                    TokenSource = null;
-                }
+                source.Cancel();
             }
+            catch (ObjectDisposedException) { }
+            catch (AggregateException) { }
+            source.Dispose();
         }
-        finally { }
 
         Disposed?.Invoke(this, EventArgs.Empty);
+        Disposed = null;
         GC.SuppressFinalize(this);
     }
 
@@ -90,47 +130,68 @@ public class SToken : IComponent, IDisposable
 
     public override int GetHashCode() => Id.GetHashCode();
 
-    public void Register(IDisposable disposable) => TokenSource?.Token.Register(() => disposable.Dispose());
+    public void Register(IDisposable disposable) => Register(disposable.Dispose);
 
     public void Register(Action? callback = null)
     {
-        try
+        if (callback is null)
+            return;
+
+        var source = TokenSource;
+        if (source is not null)
         {
-            if (callback is not null)
+            try
             {
-                if (TokenSource is not null)
-                    TokenSource.Token.Register(callback);
-                else
-                    callback();
+                // Registering on an already-cancelled token invokes the callback synchronously
+                source.Token.Register(callback);
+                return;
             }
+            catch (ObjectDisposedException) { }
         }
-        finally { }
+        callback();
     }
 
     public void Register(Action<object?> callback, object state)
     {
-        try
+        if (callback is null)
+            return;
+
+        var source = TokenSource;
+        if (source is not null)
         {
-            if (callback is not null)
+            try
             {
-                if (TokenSource is not null)
-                    TokenSource.Token.Register(callback, state);
-                else
-                    callback(state);
+                source.Token.Register(callback, state);
+                return;
             }
+            catch (ObjectDisposedException) { }
         }
-        finally { }
+        callback(state);
     }
 
-    public void ThrowIfCancellationRequested()
-    {
-        TokenSource?.Token.ThrowIfCancellationRequested();
-    }
+    public void ThrowIfCancellationRequested() => ((CancellationToken)this).ThrowIfCancellationRequested();
 
     public override string ToString() => $"Token: {Id}. Cancelled? {(IsCancellationRequested ? "YES" : "")}";
 
     public void Wait()
     {
-        TokenSource?.Token.WaitHandle.WaitOne();
+        CancellationToken token = this;
+        if (!token.CanBeCanceled)
+            return;
+
+        try
+        {
+            token.WaitHandle.WaitOne();
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    private static async Task ObserveAsync(ValueTask task)
+    {
+        try
+        {
+            await task;
+        }
+        catch { }
     }
 }
